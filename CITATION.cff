@@ -1,0 +1,22 @@
+cff-version: 1.2.0
+message: "If you use this software or the benchmark, please cite it as below."
+title: "Patent Prior-Art Explorer and G06N Prior-Art Benchmark"
+type: software
+authors:
+  - family-names: Chikkamath
+    given-names: Renukswamy
+    email: renukswamy.chikkamath@hm.edu
+    affiliation: "Hochschule München University of Applied Sciences"
+  - family-names: Endres
+    given-names: Markus
+    email: markus.endres@hm.edu
+    affiliation: "Hochschule München University of Applied Sciences"
+repository-code: "https://github.com/Renuk9390/patent-prior-art-explorer"
+url: "https://renukswamy.com/demo"
+license: MIT
+keywords:
+  - patent retrieval
+  - prior-art search
+  - dense retrieval
+  - benchmark
+  - examiner citations

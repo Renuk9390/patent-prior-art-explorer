@@ -50,6 +50,21 @@ documents → chunking → embeddings → FAISS vector store → query
 
 See `DOCUMENTATION.md` in this repo for the full architecture writeup.
 
+## Benchmark for prior-art search
+
+This repository also contains an open benchmark for patent prior-art
+search, built from Google Patents Public Data: 17,622 granted US patents
+in CPC G06N (machine learning and AI) as the corpus, and 3,643 later US
+applications as queries. Every relevance label records **who cited the
+document** (examiner or applicant) and whether it belongs to the **same
+applicant** as the query.
+
+- [`benchmark/README.md`](benchmark/README.md): how the benchmark was
+  built, step by step, with the notebooks
+- [`benchmark/LABELLING.md`](benchmark/LABELLING.md): how the labels are made
+- [`benchmark/DATASHEET.md`](benchmark/DATASHEET.md): contents, limits, licence
+- Evaluation code: `src/patentsearch/eval/` (metrics, labels, statistics)
+
 ## Local development
 
 ```bash
