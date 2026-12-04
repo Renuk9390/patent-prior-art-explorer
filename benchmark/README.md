@@ -51,6 +51,7 @@ by mistake. Outputs are saved to Google Drive as Parquet files.
 | 5 | [`05_build_testset`](../notebooks/05_build_testset.ipynb) | Builds the final query set and relevance labels (see below) and extracts the query claims. | 1 query, 148.8 GB |
 | 6 | [`06_benchmark`](../notebooks/06_benchmark.ipynb) | Runs BM25 and four embedding models, saves the top 100 per query and the per-query metrics. Needs a T4 GPU. | none |
 | 7 | [`07_analysis`](../notebooks/07_analysis.ipynb) | Significance tests, examiner vs applicant, word overlap, regression, same-applicant checks, index ablation, rank fusion, CPU speed. | none |
+| 8 | [`08_export_dataset`](../notebooks/08_export_dataset.ipynb) | Checks the final files and uploads them to a Hugging Face dataset. | none |
 
 ### Corpus
 
