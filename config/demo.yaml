@@ -2,22 +2,55 @@
 # Another deployment (for example an IP firm's own server) uses its own
 # file, chosen with the PATENTSEARCH_CONFIG environment variable.
 
-embedder:
-  model_name: BAAI/bge-small-en-v1.5
-  # BGE models expect this prefix on queries (not on passages).
-  query_instruction: "Represent this sentence for searching relevant passages: "
+corpus:
+  source: hub                       # Hugging Face dataset (or "local" with local_dir)
+  # Filled in at release; the PATENTSEARCH_DATASET environment variable overrides it.
+  repo_id: ""
+  embeddings_file: embeddings/qwen3-0.6b.npy
+
+retriever:
+  dense_model: Qwen/Qwen3-Embedding-0.6B
+  # Same instruction as in the benchmark (notebook 06), so the precomputed
+  # passage embeddings and the live query embeddings match.
+  query_instruction: "Instruct: Given a patent claim, retrieve patent passages that disclose the claimed features\nQuery:"
+  max_seq_length: 512
+  bm25: true                        # fuse with keyword search over whole patents
+  fusion_k: 60
+  candidates: 100
+  cpu_threads: 0
 
 search:
-  top_k: 5                 # results shown per search
-  highlight_sentences: 2   # evidence sentences highlighted per result
+  top_k: 10                         # results shown per search
+  highlight_sentences: 2            # evidence clauses highlighted per result
 
-corpus:
-  source: demo             # "demo" = the curated patents in src/patentsearch/data
+explain:
+  model_name: BAAI/bge-small-en-v1.5
+  query_instruction: "Represent this sentence for searching relevant passages: "
 
 llm:
-  provider: groq           # "groq" or "none"
+  provider: groq                    # "groq" or "none"
   # Tried in order. A GROQ_MODEL environment variable, if set, is tried first.
   models:
     - openai/gpt-oss-20b
     - openai/gpt-oss-120b
   timeout_seconds: 20
+
+# Benchmark queries offered under "Try a real case": a mix of cases where
+# the engine finds most of the cited prior art, some, and almost none.
+real_cases:
+  - US-2023289633-A1   # PayPal: global explainable AI
+  - US-2024069874-A1   # FMR: code generation for imputing missing data
+  - US-2025053622-A1   # Ava Labs: managing training data
+  - US-2024412074-A1   # IBM: adversarial attack model training
+  - US-2023231860-A1   # Palo Alto Networks: IoT device identification
+  - US-2023334876-A1   # Toyota Research: lane boundary detection
+  - US-2023237270-A1   # Zoom: topic segmentation in a session
+  - US-2024119077-A1   # Samsung: weight sharing and pruning for vision models
+  - US-2024256371-A1   # Dell: predicting system failure
+  - US-2025096906-A1   # Cisco: channel coding over quantum channels
+  - US-2024112059-A1   # Google: multi-level qubit reset
+  - US-2023229961-A1   # SAP: training completion time
+  - US-2024101157-A1   # Zoox: latent variables with a diffusion model
+  - US-2023415772-A1   # Motional: trajectory planning
+  - US-2023229789-A1   # NTHU: data poisoning
+  - US-2023261957-A1   # Axellio: anomaly detection with model selection

@@ -1,18 +1,10 @@
 """
-Text chunking utilities.
+Text splitting utilities.
 
-Two chunking paths feed the same downstream pipeline:
-  - The curated demo corpus (patentsearch/data/demo_corpus.py) is already split into
-    short, hand-picked paragraphs, so each paragraph is used as a chunk
-    directly -- no further splitting needed.
-  - User-uploaded PDFs are raw, unstructured text, so `chunk_text()`
-    below greedily groups sentences into chunks of a target length.
-
-Kept dependency-free (just the standard library `re` module, plus
-`pypdf` for PDF parsing) on purpose: fewer dependencies means fewer
-things that can fail to install on a free-tier Space, and a sentence
-splitter this simple is easy for anyone picking up the project later to
-read and modify in five minutes.
+`split_sentences()` is used to highlight evidence in a matched passage.
+`chunk_text()` and `extract_pdf_text()` turn an uploaded PDF into
+passages; they are not used by the current demo but kept for a later
+"search your own document" feature (pypdf is then needed).
 """
 
 from __future__ import annotations

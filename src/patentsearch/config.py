@@ -17,20 +17,40 @@ _DEFAULT_PATH = Path(__file__).resolve().parents[2] / "config" / "demo.yaml"
 
 
 @dataclass
-class EmbedderConfig:
-    model_name: str = "BAAI/bge-small-en-v1.5"
-    query_instruction: str = "Represent this sentence for searching relevant passages: "
+class CorpusConfig:
+    # "hub": download the benchmark files from a Hugging Face dataset;
+    # "local": read the same files from a folder on disk.
+    source: str = "hub"
+    repo_id: str = ""          # e.g. "<user>/g06n-prior-art-benchmark"; env PATENTSEARCH_DATASET wins
+    local_dir: str = ""        # used when source is "local"; env PATENTSEARCH_DATA_DIR wins
+    embeddings_file: str = "embeddings/qwen3-0.6b.npy"
+
+
+@dataclass
+class RetrieverConfig:
+    dense_model: str = "Qwen/Qwen3-Embedding-0.6B"
+    query_instruction: str = (
+        "Instruct: Given a patent claim, retrieve patent passages that disclose "
+        "the claimed features\nQuery:"
+    )
+    max_seq_length: int = 512
+    bm25: bool = True          # fuse with BM25 over whole patents
+    fusion_k: int = 60         # reciprocal rank fusion constant
+    candidates: int = 100      # patents per ranker before fusion
+    cpu_threads: int = 0       # 0 = library default
 
 
 @dataclass
 class SearchConfig:
-    top_k: int = 5
+    top_k: int = 10
     highlight_sentences: int = 2
 
 
 @dataclass
-class CorpusConfig:
-    source: str = "demo"
+class ExplainConfig:
+    # Small model used only to highlight the best sentences in a passage.
+    model_name: str = "BAAI/bge-small-en-v1.5"
+    query_instruction: str = "Represent this sentence for searching relevant passages: "
 
 
 @dataclass
@@ -44,10 +64,12 @@ class LLMConfig:
 
 @dataclass
 class AppConfig:
-    embedder: EmbedderConfig = field(default_factory=EmbedderConfig)
-    search: SearchConfig = field(default_factory=SearchConfig)
     corpus: CorpusConfig = field(default_factory=CorpusConfig)
+    retriever: RetrieverConfig = field(default_factory=RetrieverConfig)
+    search: SearchConfig = field(default_factory=SearchConfig)
+    explain: ExplainConfig = field(default_factory=ExplainConfig)
     llm: LLMConfig = field(default_factory=LLMConfig)
+    real_cases: list[str] = field(default_factory=list)
 
 
 def _fill(cls, values: dict):

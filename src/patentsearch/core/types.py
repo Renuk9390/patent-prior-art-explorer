@@ -1,4 +1,4 @@
-"""Shared data types used across ingestion, search and display."""
+"""Shared data types used by the search service and the interface."""
 
 from __future__ import annotations
 
@@ -6,17 +6,19 @@ from dataclasses import dataclass
 
 
 @dataclass
-class Chunk:
-    """A single retrievable unit of text, plus the metadata needed to display it."""
+class PatentHit:
+    """One patent in a search result, with the passage that matched best."""
 
-    text: str
+    rank: int
     doc_id: str
-    doc_title: str
-    domain: str
-    url: str | None = None
-
-
-@dataclass
-class SearchResult:
-    chunk: Chunk
-    score: float
+    title: str
+    assignees: str
+    url: str | None
+    filing_date: int | None
+    cpc: str
+    score: float                    # fused score (reciprocal rank fusion)
+    passage_section: str            # abstract / independent_claim / dependent_claims
+    passage_label: str              # e.g. "Claim 1", "Claims 2-5"
+    passage_text: str
+    dense_rank: int | None = None   # rank in the semantic ranking (None = not in its top list)
+    keyword_rank: int | None = None # rank in the BM25 ranking

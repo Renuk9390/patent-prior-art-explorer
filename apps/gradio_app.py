@@ -1,53 +1,62 @@
 """
-Patent Prior-Art Explorer -- a small, free, explainable patent semantic
-search demo.
+Patent Prior-Art Explorer -- prior-art search over 17,622 granted US
+patents in AI and machine learning (CPC G06N), with evidence you can check.
 
 Started by the thin app.py wrapper at the repo root (python app.py),
-which is also what the HuggingFace Space runs.
+which is also what the Hugging Face Space runs.
 
-Architecture (see DOCUMENTATION.md for the deeper write-up of *why*
-each piece was chosen):
+Three views:
+  Search             paste a claim; results show the matching passage
+                     (which claim or the abstract), the highlighted
+                     evidence, and optionally whether a hit belongs to
+                     your own company.
+  Try a real case    a real 2022+ application from the benchmark: the
+                     same search, with the patents the examiner and the
+                     applicant actually cited marked in the results.
+  How it was tested  the benchmark behind the demo.
 
-    documents -> chunking -> embeddings -> FAISS vector store -> query
-        -> retrieval -> sentence-level explainability/highlighting
-        -> (optional) LLM plain-language explanation -> results
-
-Everything except the optional LLM explanation step runs fully offline
-on free, self-contained, CPU-friendly components, so the demo keeps
-working even if a visitor never configures an LLM API key at all.
-
-Design note on state: the curated corpus index is built once at
-startup and kept as a plain module-level object, shared read-only
-across every visitor -- it is deliberately NOT stored in gr.State,
-since Gradio deep-copies a State component's *initial* value for every
-new session, which would be wasteful (and risky -- FAISS index objects
-aren't guaranteed to deep-copy cleanly) for a large shared index.
-gr.State is used only for what's genuinely per-visitor: the optional
-index built from an uploaded PDF, whose initial value is simply None.
+The search index is built once at startup and shared read-only by every
+visitor (a module-level object, not gr.State, which Gradio would copy per
+session). gr.State holds only per-visitor data: the last results, so a
+visitor can ask for the AI analysis of one of them.
 """
 
 from __future__ import annotations
 
 import html
-import os
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from pathlib import Path
 
 import gradio as gr
 
+from apps.llm_render import _render_llm_panel
 from patentsearch.explain.highlight import highlight_html
-from patentsearch.explain.novelty_graph import parse_novelty_graph
-from patentsearch.ingest.chunking import chunk_text, extract_pdf_text
 from patentsearch.service import SearchService
 
-EXAMPLE_QUERIES = [
-    "wireless charging of a mobile device",
-    "preventing a battery from overheating",
-    "cancelling background noise in earphones",
-    "drone detecting obstacles without lidar",
-    "a phone screen that can fold in half",
-    "a skin patch that delivers medicine",
+HOW_IT_WAS_TESTED = Path(__file__).with_name("content") / "how_it_was_tested.md"
+
+EXAMPLE_CLAIMS = [
+    "A method comprising: receiving sensor data from a plurality of sensors of a vehicle; "
+    "generating, using a neural network, a predicted trajectory for an object near the vehicle; "
+    "and controlling the vehicle based on the predicted trajectory.",
+    "A computer-implemented method for training a machine learning model, comprising: "
+    "identifying training samples that are mislabelled using a confidence score from the model; "
+    "removing the identified samples from the training data; and retraining the model on the "
+    "remaining training data.",
+    "A system comprising a processor configured to: receive a time series of network traffic "
+    "from a device; extract features from the time series; and classify a type of the device "
+    "using a trained classifier based on the extracted features.",
 ]
 
+SECTION_NAMES = {
+    "independent_claim": "independent claim",
+    "dependent_claims": "dependent claims",
+    "abstract": "abstract",
+}
+SOURCE_NAMES = {
+    "examiner": "Cited by examiner",
+    "applicant": "Cited by applicant",
+    "both": "Cited by examiner and applicant",
+}
 CUSTOM_CSS = """
 /* ── base reset ────────────────────────────────────────────── */
 *, *::before, *::after { box-sizing: border-box; }
@@ -362,574 +371,270 @@ CUSTOM_CSS = """
 @media (prefers-reduced-motion: reduce) {
     .llm-pending-spinner { animation: none !important; }
 }
+
+/* ── v2: badges, summary boxes, cited-patent table ─────────── */
+.result-rank {
+    font-weight: 700 !important;
+    color: #0b1220 !important;
+    margin-right: 6px !important;
+}
+.badges { display: flex !important; flex-wrap: wrap !important; gap: 6px !important; margin: 2px 0 8px 0 !important; }
+.badge {
+    display: inline-block !important;
+    font-size: 11px !important;
+    font-weight: 600 !important;
+    padding: 2px 9px !important;
+    border-radius: 999px !important;
+    border: 1px solid transparent !important;
+    line-height: 1.6 !important;
+}
+.badge.section    { background: #f3f5f8 !important; color: #374151 !important; border-color: #e3e8ef !important; }
+.badge.examiner   { background: #dbeafe !important; color: #1e3a8a !important; border-color: #93c5fd !important; }
+.badge.applicant  { background: #ede9fe !important; color: #4c1d95 !important; border-color: #c4b5fd !important; }
+.badge.both       { background: #ccfbf1 !important; color: #134e4a !important; border-color: #5eead4 !important; }
+.badge.own        { background: #f3f4f6 !important; color: #374151 !important; border-color: #d1d5db !important; }
+.badge.competitor { background: #ffedd5 !important; color: #7c2d12 !important; border-color: #fdba74 !important; }
+.badge.engine     { background: #ffffff !important; color: #4b5b71 !important; border-color: #e3e8ef !important; font-weight: 500 !important; }
+.result-meta { font-size: 12px !important; color: #4b5b71 !important; margin: -6px 0 8px 0 !important; }
+.summary-box {
+    border: 1px solid #e3e8ef !important;
+    border-radius: 12px !important;
+    padding: 14px 16px !important;
+    margin: 4px 0 16px 0 !important;
+    background: #f8fafc !important;
+    font-size: 14px !important;
+    line-height: 1.6 !important;
+    color: #1f2937 !important;
+}
+.summary-box h4 { margin: 0 0 6px 0 !important; font-size: 15px !important; color: #0b1220 !important; }
+.cited-table { width: 100% !important; border-collapse: collapse !important; font-size: 12.5px !important; margin-top: 8px !important; }
+.cited-table th, .cited-table td { text-align: left !important; padding: 5px 6px !important; border-bottom: 1px solid #e3e8ef !important; vertical-align: top !important; }
+.cited-table th { color: #4b5b71 !important; font-weight: 600 !important; }
+.muted { color: #6b7280 !important; }
+.case-claim { font-size: 13px !important; line-height: 1.6 !important; color: #1f2937 !important; white-space: pre-wrap !important; }
 """
 
-# Shared, read-only, built once at process startup -- see the module
-# docstring above for why this is a global rather than gr.State.
+
+# ── Service (built once, shared) ──────────────────────────────────────
 _SERVICE: SearchService | None = None
 
 
 def get_service() -> SearchService:
     global _SERVICE
     if _SERVICE is None:
-        print("Loading embedding model and indexing the demo corpus...")
         _SERVICE = SearchService.from_config()
     return _SERVICE
 
 
-def _parse_llm_sections(text: str) -> dict:
-    """Parse MATCHING CONCEPTS, POTENTIAL SUPPORTED ELEMENTS, and RELEVANCE."""
-    import re
-    sections: dict = {"concepts": [], "elements": [], "relevance": ""}
-    pattern = re.compile(
-        r"(MATCHING CONCEPTS:|POTENTIAL SUPPORTED ELEMENTS:|RELEVANCE:)",
-        re.IGNORECASE,
-    )
-    parts = pattern.split(text)
-    current = None
-    for part in parts:
-        upper = part.strip().upper()
-        if upper == "MATCHING CONCEPTS:":
-            current = "concepts"
-        elif upper == "POTENTIAL SUPPORTED ELEMENTS:":
-            current = "elements"
-        elif upper == "RELEVANCE:":
-            current = "relevance"
-        elif current == "concepts":
-            bullets = [
-                ln.lstrip("-•· ").strip()
-                for ln in part.strip().splitlines()
-                if ln.strip() and not ln.strip().upper().startswith("POTENTIAL")
-            ]
-            sections["concepts"] = [b for b in bullets if b]
-        elif current == "elements":
-            bullets = [
-                ln.lstrip("-•· ").strip()
-                for ln in part.strip().splitlines()
-                if ln.strip() and not ln.strip().upper().startswith("RELEVANCE")
-                    and not ln.strip().upper().startswith("NOVELTY")
-            ]
-            sections["elements"] = [b for b in bullets if b]
-        elif current == "relevance":
-            # Stop at the NOVELTY GAP GRAPH heading
-            chunk = re.split(r"NOVELTY GAP GRAPH", part, flags=re.IGNORECASE)[0]
-            sections["relevance"] = chunk.strip()
-    return sections
+# ── Rendering ─────────────────────────────────────────────────────────
+def _esc(value) -> str:
+    return html.escape(str(value or ""))
 
 
-def _build_graph_svg(g: dict) -> str:
-    """Render the Novelty Gap Graph as an inline SVG bipartite diagram.
+def _link(doc_id: str, url: str | None) -> str:
+    if not url:
+        return _esc(doc_id)
+    return f'<a href="{_esc(url)}" target="_blank" rel="noreferrer noopener">{_esc(doc_id)} ↗</a>'
 
-    Left column  = CLAIM nodes  (from search query)   — blue / orange if gap
-    Right column = EVIDENCE nodes (from retrieved passage) — green
-    Lines between them show support edges, colour/dash-coded by strength.
-    """
-    claims   = g["claims"]    # {id: label}
-    evidence = g["evidence"]  # {id: label}
-    edges    = g["edges"]     # [(src, tgt, weight)]
-    gap_set  = set(g["gaps"])
 
-    if not claims and not evidence:
-        return ""
+def _badge(text: str, kind: str) -> str:
+    return f'<span class="badge {kind}">{_esc(text)}</span>'
 
-    # ── Layout constants ──────────────────────────────────────────────
-    SVG_W     = 680
-    NODE_W    = 190
-    NODE_H    = 56
-    CLAIM_CX  = 115          # centre-x of all claim nodes
-    EVID_CX   = SVG_W - 115  # centre-x of all evidence nodes
-    ROW_H     = 74
-    TOP_PAD   = 44           # space for column headers
 
-    n_rows = max(len(claims), len(evidence), 1)
-    SVG_H  = TOP_PAD + n_rows * ROW_H + 20
+def render_hit(hit, highlighted: list[str] | None = None, label=None, own: bool = False) -> str:
+    """One result card. `label` = (source, same_applicant) for a cited patent
+    in a real case; `own` = the hit has the visitor's own applicant name."""
+    section = SECTION_NAMES.get(hit.passage_section, hit.passage_section)
+    where = hit.passage_label if hit.passage_label.lower().startswith(section) else f"{hit.passage_label} ({section})"
+    badges = [_badge(f"Best match: {where}", "section")]
+    if label is not None:
+        source, same = label
+        badges.append(_badge("✓ " + SOURCE_NAMES.get(source, source), source))
+        badges.append(_badge("Same applicant as the case" if same else "Competitor prior art", "own" if same else "competitor"))
+    if own:
+        badges.append(_badge("Your company's patent", "own"))
+    engines = []
+    if hit.dense_rank:
+        engines.append(f"semantic #{hit.dense_rank}")
+    if hit.keyword_rank:
+        engines.append(f"keyword #{hit.keyword_rank}")
+    if engines:
+        badges.append(_badge("Found by " + " · ".join(engines), "engine"))
 
-    def node_cy(idx: int, total: int) -> float:
-        """Vertically centre nodes evenly within the canvas."""
-        usable = SVG_H - TOP_PAD - 20
-        spacing = usable / max(total, 1)
-        return TOP_PAD + idx * spacing + spacing / 2
-
-    claim_list    = list(claims.items())
-    evidence_list = list(evidence.items())
-
-    claim_y  = {cid: node_cy(i, len(claim_list))    for i, (cid, _) in enumerate(claim_list)}
-    evid_y   = {eid: node_cy(i, len(evidence_list)) for i, (eid, _) in enumerate(evidence_list)}
-
-    parts: list[str] = []
-
-    # ── Column header labels ──────────────────────────────────────────
-    parts.append(
-        f'<text x="{CLAIM_CX}" y="22" text-anchor="middle" '
-        f'font-size="11" font-weight="bold" fill="#1d4ed8" font-family="sans-serif">'
-        f'SEARCH QUERY ELEMENTS</text>'
-    )
-    parts.append(
-        f'<text x="{EVID_CX}" y="22" text-anchor="middle" '
-        f'font-size="11" font-weight="bold" fill="#15803d" font-family="sans-serif">'
-        f'PRIOR ART EVIDENCE</text>'
-    )
-
-    # ── Edges (drawn first so nodes sit on top) ───────────────────────
-    for src, tgt, weight in edges:
-        if src not in claim_y or tgt not in evid_y:
-            continue
-        x1 = CLAIM_CX + NODE_W / 2
-        x2 = EVID_CX  - NODE_W / 2
-        y1 = claim_y[src]
-        y2 = evid_y[tgt]
-        color  = "#16a34a" if weight == "strong" else "#d97706"
-        sw     = "2.5"     if weight == "strong" else "1.5"
-        dash   = ""        if weight == "strong" else 'stroke-dasharray="6,3"'
-        # mid-point control for a slight curve
-        mx = (x1 + x2) / 2
-        parts.append(
-            f'<path d="M{x1},{y1} C{mx},{y1} {mx},{y2} {x2},{y2}" '
-            f'fill="none" stroke="{color}" stroke-width="{sw}" {dash} opacity="0.75"/>'
-        )
-        # weight label at midpoint
-        lx, ly = mx, (y1 + y2) / 2 - 5
-        parts.append(
-            f'<rect x="{lx-22}" y="{ly-8}" width="44" height="16" rx="4" '
-            f'fill="white" opacity="0.85"/>'
-        )
-        parts.append(
-            f'<text x="{lx}" y="{ly+4}" text-anchor="middle" font-size="9" '
-            f'font-weight="bold" fill="{color}" font-family="sans-serif">'
-            f'{html.escape(weight.upper())}</text>'
-        )
-
-    def wrap_label(label: str, max_chars: int = 24) -> tuple[str, str]:
-        """Split a label into up to two display lines."""
-        if len(label) <= max_chars:
-            return label, ""
-        # try to split at a space near the midpoint
-        mid = max_chars
-        split_at = label.rfind(" ", 0, mid)
-        if split_at == -1:
-            split_at = mid
-        line1 = label[:split_at].strip()
-        line2 = label[split_at:].strip()
-        if len(line2) > max_chars:
-            line2 = line2[:max_chars - 1] + "…"
-        return line1, line2
-
-    def draw_node(cx: float, cy: float, node_id: str, label: str,
-                  fill: str, stroke: str, id_color: str, label_color: str,
-                  sub: str = "") -> None:
-        x = cx - NODE_W / 2
-        y = cy - NODE_H / 2
-        # drop-shadow filter reference (defined once in <defs>)
-        parts.append(
-            f'<rect x="{x:.1f}" y="{y:.1f}" width="{NODE_W}" height="{NODE_H}" '
-            f'rx="9" fill="{fill}" stroke="{stroke}" stroke-width="1.5" '
-            f'filter="url(#shadow)"/>'
-        )
-        line1, line2 = wrap_label(label)
-        # node ID
-        parts.append(
-            f'<text x="{cx}" y="{cy - 12}" text-anchor="middle" '
-            f'font-size="12" font-weight="bold" fill="{id_color}" font-family="sans-serif">'
-            f'{html.escape(node_id)}</text>'
-        )
-        # label line 1
-        parts.append(
-            f'<text x="{cx}" y="{cy + 5}" text-anchor="middle" '
-            f'font-size="9.5" fill="{label_color}" font-family="sans-serif">'
-            f'{html.escape(line1)}</text>'
-        )
-        if line2:
-            parts.append(
-                f'<text x="{cx}" y="{cy + 18}" text-anchor="middle" '
-                f'font-size="9.5" fill="{label_color}" font-family="sans-serif">'
-                f'{html.escape(line2)}</text>'
-            )
-        if sub:
-            parts.append(
-                f'<text x="{cx}" y="{cy + (28 if line2 else 20)}" '
-                f'text-anchor="middle" font-size="8.5" fill="#f97316" '
-                f'font-family="sans-serif">{html.escape(sub)}</text>'
-            )
-
-    # ── Claim nodes ───────────────────────────────────────────────────
-    for cid, label in claim_list:
-        cy = claim_y[cid]
-        if cid in gap_set:
-            draw_node(CLAIM_CX, cy, cid, label,
-                      fill="#fff7ed", stroke="#f97316",
-                      id_color="#c2410c", label_color="#7c2d12",
-                      sub="⚠ no evidence")
-        else:
-            draw_node(CLAIM_CX, cy, cid, label,
-                      fill="#eff6ff", stroke="#3b82f6",
-                      id_color="#1d4ed8", label_color="#1e3a5f")
-
-    # ── Evidence nodes ────────────────────────────────────────────────
-    for eid, label in evidence_list:
-        cy = evid_y[eid]
-        draw_node(EVID_CX, cy, eid, label,
-                  fill="#f0fdf4", stroke="#22c55e",
-                  id_color="#15803d", label_color="#14532d")
-
-    defs = (
-        '<defs>'
-        '<filter id="shadow" x="-10%" y="-10%" width="120%" height="130%">'
-        '<feDropShadow dx="0" dy="1" stdDeviation="2" flood-color="#00000018"/>'
-        '</filter>'
-        '</defs>'
-    )
-
+    year = str(hit.filing_date)[:4] if hit.filing_date else "?"
+    passage = highlight_html(hit.passage_text, highlighted or [])
     return (
-        f'<svg viewBox="0 0 {SVG_W} {SVG_H}" xmlns="http://www.w3.org/2000/svg" '
-        f'style="width:100%;max-width:{SVG_W}px;display:block">'
-        + defs
-        + "\n".join(parts)
-        + "</svg>"
+        '<div class="result-card">'
+        f'<h3 class="result-title"><span class="result-rank">#{hit.rank}</span>{_esc(hit.title)}'
+        f' <span class="result-id">({_link(hit.doc_id, hit.url)})</span></h3>'
+        f'<div class="result-meta">{_esc(hit.assignees)} · filed {year} · {_esc(hit.cpc)}</div>'
+        f'<div class="badges">{"".join(badges)}</div>'
+        f'<p class="result-snippet">{passage}</p>'
+        "</div>"
     )
 
 
-def _render_graph_html(llm_text: str) -> str:
-    """Wrap the SVG bipartite graph inside a collapsible <details> block."""
-    g = parse_novelty_graph(llm_text)
-    if not g["claims"] and not g["evidence"]:
-        return ""
+def _highlights(service: SearchService, query: str, hits) -> list[list[str]]:
+    return [service.explain(query, h.passage_text)["highlighted"] for h in hits]
 
-    svg = _build_graph_svg(g)
 
-    # Gaps summary below the SVG (text row for accessibility)
-    gap_rows = ""
-    if g["gaps"]:
-        rows = "".join(
-            f'<div class="ngraph-gap-row">'
-            f'<span class="gap-id">{html.escape(cid)}</span>'
-            f'⚠ No supporting evidence — '
-            f'{html.escape(g["claims"].get(cid, ""))}'
-            f"</div>"
-            for cid in g["gaps"]
+def _analysis_choices(hits) -> list[str]:
+    return [f"#{h.rank} {h.doc_id}: {h.title[:70]}" for h in hits]
+
+
+# ── Search view ───────────────────────────────────────────────────────
+def do_search(query: str, applicant: str):
+    """Generator: results first, then the same results with highlighted evidence."""
+    query = (query or "").strip()
+    empty = gr.update(choices=[], value=None)
+    if not query:
+        yield "<p class='muted'>Paste a claim or describe an invention, then press Search.</p>", None, empty
+        return
+    service = get_service()
+    out = service.search(query)
+    own = [service.is_same_applicant(applicant, h) for h in out.hits]
+    note = ""
+    if applicant and applicant.strip():
+        note = (f"<p class='muted'>{sum(own)} of the top {len(out.hits)} results have "
+                f"“{_esc(applicant.strip())}” as applicant.</p>")
+    state = {"query": query, "hits": out.hits}
+    choices = gr.update(choices=_analysis_choices(out.hits), value=None)
+    yield note + "\n".join(render_hit(h, own=o) for h, o in zip(out.hits, own)), state, choices
+    marks = _highlights(service, query, out.hits)
+    yield note + "\n".join(render_hit(h, m, own=o) for h, m, o in zip(out.hits, marks, own)), state, choices
+
+
+def do_analyse(choice: str | None, state: dict | None) -> str:
+    if not state or not choice:
+        return "<p class='muted'>Run a search, then pick one result to analyse.</p>"
+    service = get_service()
+    hit = next((h for h in state["hits"] if choice.startswith(f"#{h.rank} ")), None)
+    if hit is None:
+        return "<p class='muted'>Pick one of the current results.</p>"
+    if not service.llm_configured:
+        return "<div class='llm-pending'>AI analysis is not available on this deployment (no LLM key configured).</div>"
+    text = service.analyse(state["query"], hit.passage_text)
+    if not text:
+        return "<div class='llm-pending'>The AI service did not respond. The search results are unaffected; please try again later.</div>"
+    return (f'<div class="result-card"><h3 class="result-title">AI analysis of #{hit.rank} '
+            f'{_esc(hit.title)}</h3>{_render_llm_panel(text)}</div>')
+
+
+# ── Real case view ────────────────────────────────────────────────────
+def _case_label(case: dict) -> str:
+    return f"{case['title'][:70]} · {case['assignees'][:40]} · {case['year']}"
+
+
+def _case_summary(case: dict, cited, top_k: int) -> str:
+    in_top = sum(1 for c in cited if c.rank and c.rank <= top_k)
+    in_100 = sum(1 for c in cited if c.rank and c.rank <= 100)
+    rows = []
+    for c in cited:
+        where = f"#{c.rank}" if c.rank else "not in the top 100"
+        rows.append(
+            f"<tr><td>{_link(c.doc_id, c.url)}</td><td>{_esc(c.title[:80])}</td>"
+            f"<td>{_badge(SOURCE_NAMES[c.source].replace('Cited by ', ''), c.source)}</td>"
+            f"<td>{_badge('same applicant' if c.same_applicant else 'competitor', 'own' if c.same_applicant else 'competitor')}</td>"
+            f"<td>{where}</td></tr>"
         )
-        gap_rows = (
-            f'<div class="ngraph-gaps-header">⚠ Novelty gaps</div>{rows}'
-        )
-
     return (
-        f'<details class="graph-details">'
-        f"<summary>"
-        f"📊 Novelty Gap Graph"
-        f'<span class="summary-chevron">▼</span>'
-        f"</summary>"
-        f'<div class="graph-details-body">'
-        f"{svg}{gap_rows}"
-        f"</div>"
-        f"</details>"
+        '<div class="summary-box">'
+        f"<h4>{_esc(case['title'])}</h4>"
+        f"<div class='muted'>{_esc(case['assignees'])} · priority {case['year']} · {_link(case['id'], case.get('url'))}</div>"
+        f"<p>The examiner and the applicant cited <b>{len(cited)}</b> patents that are in this corpus. "
+        f"This search finds <b>{in_top}</b> of them in the top {top_k} and <b>{in_100}</b> in the top 100.</p>"
+        "<details><summary>Query: the first claim as filed</summary>"
+        f"<p class='case-claim'>{_esc(case['query'])}</p></details>"
+        "<table class='cited-table'><tr><th>Cited patent</th><th>Title</th><th>Cited by</th>"
+        "<th>Applicant</th><th>Rank in this search</th></tr>" + "".join(rows) + "</table>"
+        "</div>"
     )
 
 
-def _render_llm_panel(llm_text: str) -> str:
-    """Render AI Prior-Art Analysis as a collapsible <details> block,
-    followed by a separate collapsible Novelty Gap Graph block."""
-    parsed = _parse_llm_sections(llm_text)
-    concepts: list = parsed["concepts"]
-    elements: list = parsed["elements"]
-    relevance: str = parsed["relevance"]
-
-    def bullet_items(items: list, list_class: str = "") -> str:
-        if not items:
-            return '<li style="color:#9ca3af;font-style:italic">None identified</li>'
-        return "".join(f"<li>{html.escape(item)}</li>" for item in items)
-
-    concepts_html = (
-        f'<div class="llm-section">'
-        f'<div class="llm-section-label">'
-        f'<span class="llm-tag concepts">Matching Concepts</span></div>'
-        f'<ul class="llm-bullet-list">{bullet_items(concepts)}</ul>'
-        f"</div>"
-    )
-    elements_html = (
-        f'<div class="llm-section">'
-        f'<div class="llm-section-label">'
-        f'<span class="llm-tag elements">Potential Supported Elements</span></div>'
-        f'<ul class="llm-bullet-list elements">{bullet_items(elements)}</ul>'
-        f"</div>"
-    )
-    relevance_html = ""
-    if relevance:
-        relevance_html = (
-            f'<div class="llm-section">'
-            f'<div class="llm-section-label">'
-            f'<span class="llm-tag relevance">Relevance</span></div>'
-            f'<p class="llm-relevance-text">{html.escape(relevance)}</p>'
-            f"</div>"
-        )
-
-    analysis_block = (
-        f'<details class="llm-details">'
-        f"<summary>"
-        f"🤖 AI Prior-Art Analysis"
-        f'<span class="summary-chevron">▼</span>'
-        f"</summary>"
-        f'<div class="llm-details-body">'
-        f"{concepts_html}{elements_html}{relevance_html}"
-        f"</div>"
-        f"</details>"
-    )
-
-    graph_block = _render_graph_html(llm_text)
-
-    return analysis_block + graph_block
+def run_case(case_label: str | None):
+    empty = gr.update(choices=[], value=None)
+    if not case_label:
+        yield "<p class='muted'>Choose a case above.</p>", "", None, empty
+        return
+    service = get_service()
+    case = next((c for c in service.real_cases() if _case_label(c) == case_label), None)
+    if case is None:
+        yield "<p class='muted'>Case not found.</p>", "", None, empty
+        return
+    out = service.search(case["query"])
+    cited = service.cited_patents(case["id"], out.ranking)
+    labels = {c.doc_id: (c.source, c.same_applicant) for c in cited}
+    summary = _case_summary(case, cited, len(out.hits))
+    state = {"query": case["query"], "hits": out.hits}
+    choices = gr.update(choices=_analysis_choices(out.hits), value=None)
+    yield summary, "\n".join(render_hit(h, label=labels.get(h.doc_id)) for h in out.hits), state, choices
+    marks = _highlights(service, case["query"], out.hits)
+    yield summary, "\n".join(render_hit(h, m, label=labels.get(h.doc_id)) for h, m in zip(out.hits, marks)), state, choices
 
 
-_PENDING_PLACEHOLDER = (
-    '<div class="llm-pending">'
-    '<span class="llm-pending-spinner">⏳</span>'
-    " Generating AI prior-art analysis &amp; novelty gap graph"
-    "&hellip; results above are already final."
-    "</div>"
+# ── Layout ────────────────────────────────────────────────────────────
+INTRO = (
+    "# Patent Prior-Art Explorer\n"
+    "Prior-art search over **17,622 granted US patents in AI and machine learning** "
+    "(CPC G06N, filed 2012–2021). Paste a claim, and see which patents match, "
+    "**which part** of each patent matched (a claim or the abstract), and the "
+    "highlighted evidence. Under *Try a real case* you can check the search on real "
+    "applications against the prior art their examiners and applicants actually cited.\n\n"
+    "Built by [Renukswamy Chikkamath](https://renukswamy.com) (Hochschule München) as part "
+    "of his PhD research on AI for patent retrieval. A research demo: not legal advice, and "
+    "not a complete search."
 )
 
 
-def _card_shell(result, query: str):
-    """Compute the fast, local part of a result card (no network calls).
-
-    Returns (header_and_snippet_html, explanation_dict) -- the snippet
-    HTML already has highlighting applied via the local embedding model,
-    which is fast (no LLM call involved).
-    """
-    chunk = result.chunk
-    explanation = get_service().explain(query, chunk.text)
-    snippet_html = highlight_html(chunk.text, explanation["highlighted"])
-
-    score_pct = f"{result.score * 100:.1f}%"
-    title = html.escape(chunk.doc_title)
-    domain = html.escape(chunk.domain)
-    doc_id = html.escape(chunk.doc_id)
-
-    id_html = (
-        f'<a href="{html.escape(chunk.url)}" target="_blank"'
-        f' rel="noreferrer noopener">{doc_id} ↗</a>'
-        if chunk.url else doc_id
-    )
-
-    header_and_snippet = (
-        f'<div class="result-header">'
-        f'<span class="result-domain">{domain}</span>'
-        f'<span class="result-score">match {score_pct}</span>'
-        f"</div>"
-        f'<h3 class="result-title">{title}'
-        f' <span class="result-id">({id_html})</span></h3>'
-        f'<p class="result-snippet">{snippet_html}</p>'
-    )
-    return header_and_snippet, explanation
-
-
-def render_card_pending(result, query: str) -> str:
-    """Render a card with its fast parts done and AI analysis still pending."""
-    header_and_snippet, _ = _card_shell(result, query)
-    return (
-        f'<div class="result-card">'
-        f"{header_and_snippet}"
-        f"{_PENDING_PLACEHOLDER}"
-        f"</div>"
-    )
-
-
-def render_card_with_llm(result, query: str, llm_text: str | None) -> str:
-    """Render a card with its fast parts plus a completed (or absent) AI analysis."""
-    header_and_snippet, _ = _card_shell(result, query)
-    if llm_text:
-        llm_block = _render_llm_panel(llm_text)
-    else:
-        reason = "no GROQ_API_KEY is configured" if not get_service().llm_configured \
-            else "the AI service did not respond (see Space logs)"
-        llm_block = (
-            '<div class="llm-pending">&#9888;&#65039; AI analysis &amp; novelty '
-            f"graph unavailable right now &mdash; {html.escape(reason)}. "
-            "The retrieval results above are unaffected.</div>"
-        )
-    return (
-        f'<div class="result-card">'
-        f"{header_and_snippet}"
-        f"{llm_block}"
-        f"</div>"
-    )
-
-
-def render_card(result, query: str) -> str:
-    """Render a fully-resolved card synchronously (used outside the
-    streaming search path, e.g. for quick manual testing)."""
-    llm_text = get_service().analyse(query, result.chunk.text)
-    return render_card_with_llm(result, query, llm_text)
-
-
-def on_upload(file_path: str | None):
-    """Parse, chunk, and index an uploaded PDF into a per-session VectorStore."""
-    if not file_path:
-        return None, "No file uploaded yet."
-
-    try:
-        text = extract_pdf_text(file_path)
-    except Exception as exc:
-        return None, f"Couldn't read that PDF: {exc}"
-
-    if not text.strip():
-        return None, (
-            "Couldn't extract any text from that PDF \u2014 it may be a "
-            "scanned image without a selectable text layer."
-        )
-
-    pieces = chunk_text(text)
-    if not pieces:
-        return None, "The PDF was read, but no usable text chunks were found."
-
-    filename = os.path.basename(file_path)
-    store = get_service().index_texts(
-        pieces, doc_id="uploaded", doc_title=filename, domain="Your uploaded document"
-    )
-
-    status = (
-        f"Indexed {len(store)} passages from \u201c{filename}\u201d \u2014 "
-        "it will now be included alongside the demo corpus in your searches."
-    )
-    return store, status
-
-
-def do_search(query: str, uploaded_store):
-    """Generator: yields fast results first, then streams in AI analysis.
-
-    Phase 1 (fast, local-only): retrieval + embedding-based highlighting.
-    Typically well under a second once the model is warm. Yielded
-    immediately so the visitor sees results right away.
-
-    Phase 2 (slow, network calls): one Groq LLM call per result card for
-    the structured prior-art analysis + novelty gap graph. These five
-    calls are independent of each other, so they're run concurrently in
-    a thread pool rather than one after another -- this is what cuts
-    the background wait from roughly 5x a single call's latency down to
-    close to just one call's latency. As each card's analysis finishes,
-    an updated HTML snapshot is yielded so the page fills in
-    progressively rather than waiting for every card to finish at once.
-    """
-    query = (query or "").strip()
-    if not query:
-        yield "<p style='color:#6b7280;'>Type a search query above, then press Search.</p>"
-        return
-
-    service = get_service()
-    results = service.search(query, extra_stores=[uploaded_store])
-
-    if not results:
-        yield "<p style='color:#6b7280;'>No results found.</p>"
-        return
-
-    # ── Phase 1: fast, local-only rendering ─────────────────────────
-    pending_cards = [render_card_pending(r, query) for r in results]
-    yield "\n".join(pending_cards)
-
-    # ── Phase 2: parallel LLM calls, streamed in as they complete ───
-    llm_texts: list[str | None] = [None] * len(results)
-    done: list[bool] = [False] * len(results)
-
-    def fetch_llm(index: int, result):
-        return index, service.analyse(query, result.chunk.text)
-
-    with ThreadPoolExecutor(max_workers=max(len(results), 1)) as pool:
-        futures = [
-            pool.submit(fetch_llm, i, r) for i, r in enumerate(results)
-        ]
-        for future in as_completed(futures):
-            index, llm_text = future.result()
-            llm_texts[index] = llm_text
-            done[index] = True
-
-            cards = [
-                render_card_with_llm(results[i], query, llm_texts[i])
-                if done[i]
-                else pending_cards[i]
-                for i in range(len(results))
-            ]
-            yield "\n".join(cards)
-
-
 def build_app() -> gr.Blocks:
-    # Warm the model and index at startup rather than on the first
-    # visitor's request, so the first search isn't slowed down by a
-    # cold model load.
-    get_service()
+    service = get_service()   # load the corpus and models at startup, not on the first search
+    cases = service.real_cases()
 
     with gr.Blocks(title="Patent Prior-Art Explorer") as demo:
-        uploaded_store_state = gr.State(None)
+        gr.Markdown(INTRO)
 
-        gr.Markdown(
-            "# Patent Prior-Art Explorer\n"
-            "A small, explainable semantic search demo built on free, "
-            "open components \u2014 search a curated set of real granted "
-            "patents by **meaning**, not just keywords, and see exactly "
-            "**why** each result matched.\n\n"
-            "Built by [Renukswamy Chikkamath](https://renukswamy.com)"
-            ", based on his PhD research in AI for patent retrieval and "
-            "explainable prior-art search."
-        )
+        with gr.Tab("Search"):
+            search_state = gr.State(None)
+            query_box = gr.Textbox(label="Patent claim or invention description", lines=6,
+                                   placeholder="A method comprising: ...")
+            applicant_box = gr.Textbox(label="Your company (optional): marks your own patents in the results",
+                                       placeholder="e.g. IBM")
+            search_button = gr.Button("Search", variant="primary")
+            gr.Examples(examples=EXAMPLE_CLAIMS, inputs=query_box, label="Example claims")
+            results_html = gr.HTML()
+            with gr.Accordion("AI analysis of one result (optional)", open=False):
+                pick = gr.Dropdown(label="Result", choices=[])
+                analyse_button = gr.Button("Analyse with AI")
+                analysis_html = gr.HTML()
 
-        with gr.Row():
-            query_box = gr.Textbox(
-                label="Search query",
-                placeholder="e.g. wireless charging of a mobile device",
-                scale=4,
-            )
-            search_button = gr.Button("Search", variant="primary", scale=1)
+            search_button.click(do_search, [query_box, applicant_box], [results_html, search_state, pick])
+            query_box.submit(do_search, [query_box, applicant_box], [results_html, search_state, pick])
+            analyse_button.click(do_analyse, [pick, search_state], analysis_html)
 
-        gr.Examples(examples=EXAMPLE_QUERIES, inputs=query_box)
-
-        with gr.Accordion("Optional: also search your own PDF", open=False):
-            file_input = gr.File(
-                label="Upload a patent, paper, or technical PDF", type="filepath"
-            )
-            upload_status = gr.Markdown("No file uploaded yet.")
-
-        results_html = gr.HTML()
-
-        with gr.Accordion("How this works", open=False):
+        with gr.Tab("Try a real case"):
             gr.Markdown(
-                "**Semantic search:** your query and every document passage "
-                "are embedded with the same free model (`BAAI/bge-small-en-v1.5`) "
-                "and compared by meaning, so a search for \u201cpreventing a "
-                "battery from overheating\u201d can surface a passage about "
-                "\u201cthermal runaway suppression\u201d even though no words "
-                "overlap.\n\n"
-                "**Explainable retrieval & highlighting:** each matched "
-                "passage is split into sentences, and every sentence is "
-                "scored against your query with the same embedding model. "
-                "The highest-scoring sentences are highlighted directly in "
-                "the result \u2014 this runs entirely offline, with no "
-                "external API call.\n\n"
-                "**AI prior-art analysis (optional):** if an LLM key is "
-                "configured, a free-tier open model reads each result and "
-                "lists the matching concepts, which parts of your query the "
-                "passage supports, and a short relevance explanation. It also "
-                "draws a **Novelty Gap Graph** linking each element of your "
-                "query to evidence in the passage, and flags elements with "
-                "no support. If the LLM service is unavailable, a short "
-                "notice appears and the search results and highlights still "
-                "work.\n\n"
-                "**Your own PDF:** an uploaded document is split into passages "
-                "and indexed only for your session, then searched alongside "
-                "the demo corpus."
+                "Each case is a real US application filed in 2022 or later. The query is its "
+                "first claim as filed, and the search runs live. Patents that the **examiner** "
+                "or the **applicant** cited are marked in the results, together with whether "
+                "they belong to the same applicant or to a competitor. The cases include good "
+                "and poor results."
             )
+            case_state = gr.State(None)
+            case_pick = gr.Dropdown(label="Case", choices=[_case_label(c) for c in cases])
+            case_button = gr.Button("Run this case", variant="primary")
+            case_summary = gr.HTML()
+            case_results = gr.HTML()
+            with gr.Accordion("AI analysis of one result (optional)", open=False):
+                case_result_pick = gr.Dropdown(label="Result", choices=[])
+                case_analyse_button = gr.Button("Analyse with AI")
+                case_analysis = gr.HTML()
 
-        search_button.click(
-            do_search,
-            inputs=[query_box, uploaded_store_state],
-            outputs=[results_html],
-        )
-        query_box.submit(
-            do_search,
-            inputs=[query_box, uploaded_store_state],
-            outputs=[results_html],
-        )
-        file_input.change(
-            on_upload,
-            inputs=[file_input],
-            outputs=[uploaded_store_state, upload_status],
-        )
+            case_button.click(run_case, case_pick, [case_summary, case_results, case_state, case_result_pick])
+            case_analyse_button.click(do_analyse, [case_result_pick, case_state], case_analysis)
+
+        with gr.Tab("How it was tested"):
+            text = HOW_IT_WAS_TESTED.read_text(encoding="utf-8") if HOW_IT_WAS_TESTED.exists() else ""
+            gr.Markdown(text)
 
     return demo
 
