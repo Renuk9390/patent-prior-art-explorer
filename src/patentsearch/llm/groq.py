@@ -83,7 +83,9 @@ def llm_explain(
             "the passage phrase genuinely supports that query concept. "
             "Use (strong) or (weak).\n"
             "- GRAPH GAPS: list any CLAIM node that has no supporting phrase "
-            "in the passage.\n\n"
+            "in the passage.\n"
+            "- Use at most 8 CLAIM nodes and at most 8 EVIDENCE nodes; keep every "
+            "node under 12 words. Keep sections A to C short so the graph fits.\n\n"
             "Rules:\n"
             "- Do NOT make legal conclusions.\n"
             "- Do NOT state that a claim is novel, anticipated, patentable, or invalid.\n"
@@ -125,7 +127,7 @@ def llm_explain(
             kwargs = dict(
                 model=model_name,
                 messages=[{"role": "user", "content": prompt}],
-                max_tokens=1500,
+                max_tokens=3000,   # claim-length queries need room for the graph
                 temperature=0.2,
             )
             if "gpt-oss" in model_name:

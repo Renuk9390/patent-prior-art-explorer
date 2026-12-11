@@ -191,3 +191,13 @@ def test_unknown_setting_is_rejected(tmp_path):
     p.write_text("search:\n  top_kk: 3\n")
     with pytest.raises(ValueError):
         load_config(p)
+
+
+def test_llm_provider_is_built_from_settings(monkeypatch):
+    from patentsearch.config import LLMConfig
+    from patentsearch.llm import make_llm_provider
+
+    monkeypatch.delenv("GROQ_API_KEY", raising=False)
+    provider = make_llm_provider(LLMConfig())           # imports the Groq module
+    assert provider is not None and not provider.is_configured
+    assert make_llm_provider(LLMConfig(provider="none")) is None

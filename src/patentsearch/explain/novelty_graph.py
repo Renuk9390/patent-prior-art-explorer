@@ -18,6 +18,7 @@ def parse_novelty_graph(llm_text: str) -> dict:
       gaps     : list of claim node_ids with no evidence  e.g. ["C4", "C5"]
     """
     result: dict = {"claims": {}, "evidence": {}, "edges": [], "gaps": []}
+    llm_text = _normalise(llm_text or "")
 
     # Locate the NOVELTY GAP GRAPH block first
     graph_match = re.search(
@@ -29,7 +30,7 @@ def parse_novelty_graph(llm_text: str) -> dict:
 
     # ── CLAIM nodes ──────────────────────────────────────────────
     claim_block = re.search(
-        r"CLAIM:\s*\n(.*?)(?=EVIDENCE:|GRAPH EDGES|GRAPH GAPS|$)",
+        r"CLAIMS?(?: NODES)?:\s*\n(.*?)(?=EVIDENCE(?: NODES)?:|GRAPH EDGES|GRAPH GAPS|$)",
         graph_block,
         re.IGNORECASE | re.DOTALL,
     )
@@ -41,7 +42,7 @@ def parse_novelty_graph(llm_text: str) -> dict:
 
     # ── EVIDENCE nodes ────────────────────────────────────────────
     evidence_block = re.search(
-        r"EVIDENCE:\s*\n(.*?)(?=GRAPH EDGES|GRAPH GAPS|$)",
+        r"EVIDENCE(?: NODES)?:\s*\n(.*?)(?=GRAPH EDGES|GRAPH GAPS|$)",
         graph_block,
         re.IGNORECASE | re.DOTALL,
     )
@@ -53,14 +54,14 @@ def parse_novelty_graph(llm_text: str) -> dict:
 
     # ── GRAPH EDGES ───────────────────────────────────────────────
     edges_block = re.search(
-        r"GRAPH EDGES\s*\n(.*?)(?=GRAPH GAPS|$)",
+        r"GRAPH EDGES:?\s*\n(.*?)(?=GRAPH GAPS|$)",
         graph_block,
         re.IGNORECASE | re.DOTALL,
     )
     if edges_block:
         for line in edges_block.group(1).splitlines():
             m = re.match(
-                r"\s*(C\d+)\s*->\s*(E\d+)\s*\((\w+)\)",
+                r"\s*(C\d+)\s*->\s*(E\d+)\s*[(\[](\w+)[)\]]",
                 line,
                 re.IGNORECASE,
             )
@@ -71,7 +72,7 @@ def parse_novelty_graph(llm_text: str) -> dict:
 
     # ── GRAPH GAPS ────────────────────────────────────────────────
     gaps_block = re.search(
-        r"GRAPH GAPS\s*\n(.+?)$",
+        r"GRAPH GAPS:?\s*\n(.+?)$",
         graph_block,
         re.IGNORECASE | re.DOTALL,
     )
@@ -82,3 +83,13 @@ def parse_novelty_graph(llm_text: str) -> dict:
                 result["gaps"].append(m.group(1).upper())
 
     return result
+
+
+def _normalise(text: str) -> str:
+    """Remove the Markdown that chat models often add (bold, headings,
+    bullets, code ticks, arrow characters), so the parser sees the plain
+    format the prompt asks for."""
+    text = text.replace("\u2192", "->").replace("\u27f6", "->").replace("=>", "->")
+    text = re.sub(r"[*#`]", "", text)
+    text = re.sub(r"(?m)^[ \t]*(?:[-\u2022]|\d+\.)[ \t]+(?=[CE]\d+)", "", text)
+    return text

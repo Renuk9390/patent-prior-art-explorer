@@ -308,6 +308,9 @@ def _render_llm_panel(llm_text: str) -> str:
         f"</details>"
     )
 
-    graph_block = _render_graph_html(llm_text)
+    graph_block = _render_graph_html(llm_text) or (
+        '<div class="llm-pending">The AI did not return a Novelty Gap Graph for this '
+        "result. Please try again; the analysis above is unaffected.</div>"
+    )
 
     return analysis_block + graph_block
