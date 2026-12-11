@@ -166,6 +166,10 @@ def test_real_cases_and_cited_patents():
         ("US-1-B2", "examiner", True, 1), ("US-2-B2", "applicant", False, None)]
 
 
+def test_warm_up_runs():
+    make_service().warm_up()
+
+
 def test_explain_and_optional_llm():
     svc = make_service(llm=FakeLLM())
     claim = ("A battery system comprising: a battery pack with a plurality of cells arranged in rows; "

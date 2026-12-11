@@ -118,6 +118,12 @@ class SearchService:
         matches an applicant of the hit after name normalisation."""
         return bool(applicant and applicant.strip()) and same_applicant(applicant, hit.assignees)
 
+    def warm_up(self) -> None:
+        """Load both models now (they load lazily), so the first visitor
+        does not wait for them."""
+        self.search("warm up query: a method of training a neural network", top_k=1)
+        self.explain("neural network", "A neural network is trained. It is used for inference.")
+
     # ── Real cases from the benchmark ───────────────────────────────
     def real_cases(self) -> list[dict]:
         """The benchmark queries listed in the settings, for the 'Try a real case' view."""

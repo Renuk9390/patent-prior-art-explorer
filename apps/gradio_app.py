@@ -588,6 +588,7 @@ INTRO = (
 
 def build_app() -> gr.Blocks:
     service = get_service()   # load the corpus and models at startup, not on the first search
+    service.warm_up()
     cases = service.real_cases()
 
     with gr.Blocks(title="Patent Prior-Art Explorer") as demo:
